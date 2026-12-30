@@ -49,7 +49,6 @@ svg:not(.chart):not(.ring-svg) { width: 24px; height: 24px; fill: none; stroke: 
 #app {
   position: fixed;
   inset: 0;
-  height: var(--app-h, auto); /* set by fitScreen() when iOS reports the screen too short */
   display: flex;
   flex-direction: column;
   max-width: 560px;
@@ -627,4 +626,23 @@ iframe#nl-badge-frame { display: none; }
   white-space: nowrap;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
   animation: toastIn 0.25s ease-out;
+}
+
+/* ---------- Screen fit (Settings > Screen fit) ----------
+   Alternative ways to size the app on phones that report the screen too short. */
+html.lay-tall { height: auto; min-height: var(--screen-h); overflow: visible; }
+html.lay-tall body { height: var(--screen-h); min-height: var(--screen-h); overflow: visible; position: relative; }
+html.lay-tall #app { position: absolute; top: 0; right: 0; bottom: auto; left: 0; height: var(--screen-h); }
+html.lay-lvh #app { top: 0; bottom: auto; height: 100lvh; }
+.diag {
+  margin: 0;
+  padding: 12px;
+  background: var(--s1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }

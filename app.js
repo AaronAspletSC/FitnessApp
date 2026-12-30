@@ -1247,6 +1247,10 @@ function viewSettings() {
       ${sw('vibrate', 'Vibration', 'Haptics on ticks and timer (Android)')}
       ${sw('keepAwake', 'Keep screen awake', 'During a workout')}
     </div>
+    <h2 class="sec">Display</h2>
+    <div class="card list">
+      <button class="li" data-action="fit-open"><span class="li-body"><b>Screen fit</b><span>${LAYOUTS[getLayout()]} · fix a gap or cut-off tab bar</span></span>${I.chev}</button>
+    </div>
     <h2 class="sec">Sync between phones</h2>
     <div class="card list">
       ${syncCfg ? `<div class="li"><span class="li-body"><b>Sync is on</b><span id="syncStatus">${esc(syncStatusText())}</span></span>
@@ -1894,6 +1898,35 @@ const actions = {
     location.reload();
   },
 
+  /* Screen fit */
+  'fit-open'() {
+    const cur = getLayout();
+    openSheet(`<h3>Screen fit</h3>
+      <p class="muted small">If the tab bar floats above the bottom edge or is cut off, try another layout. You will be asked to confirm, and it switches back by itself if you do not.</p>
+      <div class="card list">${Object.keys(LAYOUTS).map((k) =>
+        `<button class="li${k === cur ? ' sel' : ''}" data-action="fit-set" data-mode="${k}"><span class="li-body"><b>${LAYOUTS[k]}</b></span>${k === cur ? I.check : ''}</button>`).join('')}</div>
+      <p class="muted small">Measurements for troubleshooting (screenshot this):</p>
+      <pre class="diag" id="diag">${esc(screenReport())}</pre>
+      <button class="btn btn-ghost" data-action="sheet-close">Close</button>`, {});
+  },
+  async 'fit-set'(el) {
+    const mode = el.dataset.mode;
+    const before = getLayout();
+    closeSheet();
+    if (mode === before) return;
+    applyLayout(mode);
+    const timer = setTimeout(() => closeModal(null), 12000);
+    const keep = await confirmDialog({
+      title: `Keep “${LAYOUTS[mode]}”?`,
+      message: 'Look at the tab bar behind this box. Keep this layout only if the bar sits at the bottom edge and nothing is cut off. Otherwise it switches back in 12 seconds.',
+      ok: 'Keep', danger: false
+    });
+    clearTimeout(timer);
+    if (keep) { try { localStorage.setItem(LAYOUT_KEY, mode); } catch (e) { /* ignore */ } }
+    else applyLayout(before);
+    render();
+  },
+
   /* Sync */
   'sync-setup'() {
     openSheet(`<h3>Sync between phones</h3>
@@ -2113,35 +2146,57 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (ready) syncNow(false); });
 
 /* Screen sizing.
-   1. Installed on an iPhone with a see-through status bar, iOS can report the
-      page as shorter than the screen (short by about the status bar height),
-      which leaves the tab bar floating above the bottom edge. When the app is
-      measurably short of the full screen by a small amount, size it to the
-      real screen height instead.
-   2. Keep sheets and dialogs above the on-screen keyboard. */
+   Sheets and dialogs are kept above the on-screen keyboard (--vvh).
+   Some iPhones report the installed app as shorter than the screen, leaving a
+   gap under the tab bar. Stretching the app blindly made it worse (the bar got
+   cut off), so the layout is now a per-phone choice in Settings > Screen fit,
+   with measurements shown there and an automatic revert if a choice is not kept. */
+const LAYOUT_KEY = 'liftlog-layout';
+const LAYOUTS = { standard: 'Standard', tall: 'Tall page', lvh: 'Large viewport' };
+function getLayout() { try { const v = localStorage.getItem(LAYOUT_KEY); return LAYOUTS[v] ? v : 'standard'; } catch (e) { return 'standard'; } }
+function applyLayout(mode) {
+  const root = document.documentElement;
+  Object.keys(LAYOUTS).forEach((k) => root.classList.toggle('lay-' + k, k === mode && k !== 'standard'));
+  fitScreen();
+}
 function fitScreen() {
   const root = document.documentElement;
-  const app = $('#app');
-  let appH = 0;
-  try {
-    if (navigator.standalone === true && window.innerHeight >= window.innerWidth) {
-      root.style.removeProperty('--app-h');
-      const full = Math.max(screen.width, screen.height);
-      const gap = full - app.getBoundingClientRect().height;
-      if (gap > 1 && gap <= 120) appH = full;
-    }
-  } catch (e) { appH = 0; }
-  if (appH) root.style.setProperty('--app-h', appH + 'px'); else root.style.removeProperty('--app-h');
+  root.style.setProperty('--screen-h', Math.max(screen.width, screen.height) + 'px');
   const vv = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  root.style.setProperty('--vvh', (appH && appH - vv <= 120 ? appH : vv) + 'px');
+  root.style.setProperty('--vvh', vv + 'px');
+}
+function screenReport() {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.appendChild(probe);
+  const cs = getComputedStyle(probe);
+  const insets = `${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`;
+  probe.remove();
+  const app = $('#app').getBoundingClientRect();
+  const tabs = $('#tabs').getBoundingClientRect();
+  const vv = window.visualViewport;
+  const r = (n) => Math.round(n * 10) / 10;
+  const ios = (navigator.userAgent.match(/OS (\d+[_.]\d+)/) || [])[1] || '?';
+  return [
+    `layout: ${getLayout()}`,
+    `standalone: ${navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)}`,
+    `screen: ${screen.width} x ${screen.height} @${window.devicePixelRatio}`,
+    `inner: ${window.innerWidth} x ${window.innerHeight}`,
+    `outer: ${window.outerWidth} x ${window.outerHeight}`,
+    `doc: ${document.documentElement.clientWidth} x ${document.documentElement.clientHeight}`,
+    `visual: ${vv ? `${r(vv.width)} x ${r(vv.height)} top ${r(vv.offsetTop)} page ${r(vv.pageTop)} scale ${r(vv.scale)}` : 'n/a'}`,
+    `insets t r b l: ${insets}`,
+    `app: top ${r(app.top)} height ${r(app.height)}`,
+    `tabs: top ${r(tabs.top)} bottom ${r(tabs.bottom)}`,
+    `scroll: ${r(window.scrollY)} of ${document.documentElement.scrollHeight}`,
+    `ios: ${ios}`
+  ].join('\n');
 }
 if (window.visualViewport) window.visualViewport.addEventListener('resize', fitScreen);
 window.addEventListener('resize', fitScreen);
 window.addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
 window.addEventListener('pageshow', fitScreen);
-fitScreen();
-setTimeout(fitScreen, 300);
-setTimeout(fitScreen, 1200);
+applyLayout(getLayout());
 
 /* ============================================================
    Boot
