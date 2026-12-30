@@ -127,6 +127,27 @@ let ready = false;
 const DEFAULT_SETTINGS = { defaultRest: 90, sound: true, vibrate: true, keepAwake: true };
 const S = { settings: Object.assign({}, DEFAULT_SETTINGS), program: null, library: [], sessions: [], bodyweight: [], active: null };
 
+/* Sync bookkeeping for the open profile: when the program last changed, which
+   records were deleted (so deletions travel between phones), and sync status. */
+const newMeta = () => ({ progMod: 0, delS: {}, delB: {}, lastSync: 0, dirty: false, seq: 0 });
+let meta = newMeta();
+const SYNC_KEY = 'liftlog-sync';
+let syncCfg = null; // { url, key, space } shared by both profiles on this phone
+try { syncCfg = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch (e) { syncCfg = null; }
+const sync = { busy: false, timer: 0, error: '' };
+const saveMeta = () => DB.put('kv', meta, 'syncMeta').catch(saveFail);
+function scheduleSync(ms) {
+  if (!syncCfg) return;
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(() => syncNow(false), ms);
+}
+function markDirty() {
+  meta.dirty = true;
+  meta.seq = (meta.seq || 0) + 1;
+  saveMeta();
+  scheduleSync(4000);
+}
+
 let saveWarned = false;
 const saveFail = (err) => {
   console.error('Save failed', err);
@@ -134,13 +155,13 @@ const saveFail = (err) => {
 };
 const persist = {
   settings: () => DB.put('kv', S.settings, 'settings').catch(saveFail),
-  program: () => DB.put('kv', S.program, 'program').catch(saveFail),
-  library: () => DB.put('kv', S.library, 'library').catch(saveFail),
+  program: () => { meta.progMod = Date.now(); markDirty(); return DB.put('kv', S.program, 'program').catch(saveFail); },
+  library: () => { meta.progMod = Date.now(); markDirty(); return DB.put('kv', S.library, 'library').catch(saveFail); },
   active: () => (S.active ? DB.put('kv', S.active, 'active') : DB.del('kv', 'active')).catch(saveFail),
-  session: (s) => DB.put('sessions', s).catch(saveFail),
-  sessionDel: (id) => DB.del('sessions', id).catch(saveFail),
-  bw: (e) => DB.put('bodyweight', e).catch(saveFail),
-  bwDel: (id) => DB.del('bodyweight', id).catch(saveFail)
+  session: (s) => { s.mod = Date.now(); markDirty(); return DB.put('sessions', s).catch(saveFail); },
+  sessionDel: (id) => { meta.delS[id] = Date.now(); markDirty(); return DB.del('sessions', id).catch(saveFail); },
+  bw: (e) => { e.mod = Date.now(); markDirty(); return DB.put('bodyweight', e).catch(saveFail); },
+  bwDel: (id) => { meta.delB[id] = Date.now(); markDirty(); return DB.del('bodyweight', id).catch(saveFail); }
 };
 
 const SEED = [
@@ -190,17 +211,23 @@ function normalise() {
 async function loadAll() {
   try {
     await DB.open(user.db);
-    const [settings, program, library, active, sessions, bodyweight] = await Promise.all([
+    const [settings, program, library, active, sessions, bodyweight, syncMeta] = await Promise.all([
       DB.get('kv', 'settings'), DB.get('kv', 'program'), DB.get('kv', 'library'), DB.get('kv', 'active'),
-      DB.all('sessions'), DB.all('bodyweight')
+      DB.all('sessions'), DB.all('bodyweight'), DB.get('kv', 'syncMeta')
     ]);
+    meta = Object.assign(newMeta(), syncMeta || {});
     S.settings = settings; S.program = program; S.library = library || [];
     S.active = active || null; S.sessions = sessions || []; S.bodyweight = bodyweight || [];
   } catch (err) {
     console.error('IndexedDB unavailable', err);
     setTimeout(() => toast('Storage unavailable: data will not be saved'), 600);
   }
-  if (normalise()) { persist.program(); persist.library(); persist.settings(); }
+  if (normalise()) {
+    // First launch: save the starting program without flagging it as a change to sync.
+    DB.put('kv', S.program, 'program').catch(saveFail);
+    DB.put('kv', S.library, 'library').catch(saveFail);
+    persist.settings();
+  }
 }
 
 /* ---------- Lookups ---------- */
@@ -1078,6 +1105,14 @@ function viewSettings() {
       ${sw('vibrate', 'Vibration', 'Haptics on ticks and timer (Android)')}
       ${sw('keepAwake', 'Keep screen awake', 'During a workout')}
     </div>
+    <h2 class="sec">Sync between phones</h2>
+    <div class="card list">
+      ${syncCfg ? `<div class="li"><span class="li-body"><b>Sync is on</b><span id="syncStatus">${esc(syncStatusText())}</span></span>
+        <button class="chip-btn" data-action="sync-now">Sync now</button></div>
+      <button class="li" data-action="sync-invite"><span class="li-body"><b>Invite the other phone</b><span>Show the invite code</span></span>${I.chev}</button>
+      <button class="li" data-action="sync-off"><span class="li-body danger"><b>Turn off sync on this phone</b></span></button>`
+      : `<button class="li" data-action="sync-setup"><span class="li-body"><b>Set up sync</b><span>See each other's workouts on both phones</span></span>${I.chev}</button>`}
+    </div>
     <h2 class="sec">Backup and export</h2>
     <div class="card list">
       <button class="li" data-action="export-json"><span class="li-body"><b>Export backup (JSON)</b><span>Everything: program, history, body weight, settings</span></span>${I.chev}</button>
@@ -1089,7 +1124,7 @@ function viewSettings() {
     <div class="card list">
       <button class="li" data-action="reset"><span class="li-body danger"><b>Reset all data</b><span>Erase everything in ${esc(user.name)}'s profile only</span></span></button>
     </div>
-    <p class="muted small centre">Lift Log 1.0 · ${S.sessions.length} ${S.sessions.length === 1 ? 'session' : 'sessions'} in ${esc(user.name)}'s profile on this device.<br>No account, no server. Export a backup now and then.</p>
+    <p class="muted small centre">Lift Log 1.0 · ${S.sessions.length} ${S.sessions.length === 1 ? 'session' : 'sessions'} in ${esc(user.name)}'s profile on this device.<br>${syncCfg ? 'Synced profiles are also stored in your Supabase project.' : 'No account, no server.'} Export a backup now and then.</p>
   </div>`;
 }
 
@@ -1180,14 +1215,23 @@ async function importJson(file) {
   }
   const ok = await confirmDialog({
     title: 'Import backup?',
-    message: `This replaces everything in ${user.name}'s profile with the backup (${data.sessions.length} sessions${data.user && data.user !== user.id ? `, exported from ${(USERS.find((u) => u.id === data.user) || { name: 'another' }).name}'s profile` : ''}).`,
+    message: `This replaces everything in ${user.name}'s profile${syncCfg ? ' on both synced phones' : ''} with the backup (${data.sessions.length} sessions${data.user && data.user !== user.id ? `, exported from ${(USERS.find((u) => u.id === data.user) || { name: 'another' }).name}'s profile` : ''}).`,
     ok: 'Replace my data'
   });
   if (!ok) return;
+  const now = Date.now();
+  const keepS = new Set(data.sessions.map((x) => x && x.id));
+  const keepB = new Set((data.bodyweight || []).map((x) => x && x.id));
+  S.sessions.forEach((x) => { if (!keepS.has(x.id)) meta.delS[x.id] = now; });
+  S.bodyweight.forEach((x) => { if (!keepB.has(x.id)) meta.delB[x.id] = now; });
   S.settings = data.settings; S.program = data.program; S.library = data.library || [];
   S.sessions = data.sessions; S.bodyweight = data.bodyweight || []; S.active = data.active || null;
   normalise();
+  S.sessions.forEach((x) => { x.mod = now + 1; });
+  S.bodyweight.forEach((x) => { x.mod = now + 1; });
+  meta.progMod = now;
   await writeEverything();
+  markDirty();
   toast('Backup imported');
   go('today');
 }
@@ -1197,11 +1241,184 @@ async function writeEverything() {
     await Promise.all([DB.clear('kv'), DB.clear('sessions'), DB.clear('bodyweight')]);
     await Promise.all([
       DB.put('kv', S.settings, 'settings'), DB.put('kv', S.program, 'program'), DB.put('kv', S.library, 'library'),
+      DB.put('kv', meta, 'syncMeta'),
       S.active ? DB.put('kv', S.active, 'active') : Promise.resolve(),
       ...S.sessions.map((s) => DB.put('sessions', s)),
       ...S.bodyweight.map((e) => DB.put('bodyweight', e))
     ]);
   } catch (err) { saveFail(err); }
+}
+
+/* ============================================================
+   Sync between phones (optional; Supabase REST, no libraries)
+   Each profile is stored as one snapshot per sync space. Phones merge
+   record by record (newest edit wins, deletions are remembered), so the
+   app keeps working offline and catches up when it next has signal.
+   ============================================================ */
+async function rpc(fn, body, cfg) {
+  cfg = cfg || syncCfg;
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : 0;
+  let res;
+  try {
+    res = await fetch(`${cfg.url}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: { apikey: cfg.key, Authorization: `Bearer ${cfg.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctl ? ctl.signal : undefined
+    });
+  } catch (err) {
+    throw new Error(navigator.onLine === false ? 'No connection' : 'Could not reach the sync server');
+  } finally { clearTimeout(timer); }
+  if (!res.ok) {
+    let msg = '';
+    try { msg = (await res.json()).message || ''; } catch (e) { /* ignore */ }
+    throw new Error(msg || `Sync server error ${res.status}`);
+  }
+  return res.json();
+}
+
+const snapshot = () => ({
+  v: 1, progMod: meta.progMod, program: S.program, library: S.library,
+  sessions: S.sessions, bodyweight: S.bodyweight, delS: meta.delS, delB: meta.delB
+});
+
+function mergeList(local, remote, delL, delR, stamp) {
+  const del = Object.assign({}, delL);
+  let ahead = false;
+  Object.keys(delR).forEach((id) => { if (!(del[id] >= delR[id])) del[id] = delR[id]; });
+  Object.keys(delL).forEach((id) => { if (!(delR[id] >= delL[id])) ahead = true; });
+  const map = new Map(local.map((x) => [x.id, x]));
+  const localIds = new Set(map.keys());
+  const remoteIds = new Set();
+  const put = [];
+  remote.forEach((r) => {
+    if (!r || !r.id) return;
+    remoteIds.add(r.id);
+    const l = map.get(r.id);
+    if (!l) { if (!(del[r.id] >= stamp(r))) { map.set(r.id, r); put.push(r); } }
+    else if (stamp(r) > stamp(l)) { map.set(r.id, r); put.push(r); }
+    else if (stamp(l) > stamp(r)) ahead = true;
+  });
+  const remove = [];
+  map.forEach((x, id) => {
+    if (del[id] >= stamp(x)) { map.delete(id); if (localIds.has(id)) remove.push(id); }
+    else if (!remoteIds.has(id)) ahead = true;
+  });
+  return { list: Array.from(map.values()), del, put: put.filter((x) => map.has(x.id)), remove, ahead };
+}
+
+function mergeRemote(r) {
+  const ops = [];
+  let changed = false, ahead = false;
+  if ((r.progMod || 0) > meta.progMod && r.program && Array.isArray(r.program.days)) {
+    S.program = r.program; S.library = Array.isArray(r.library) ? r.library : [];
+    meta.progMod = r.progMod; changed = true;
+  } else if (meta.progMod > (r.progMod || 0)) ahead = true;
+
+  const a = mergeList(S.sessions, (r.sessions || []).filter((x) => x && Array.isArray(x.exercises)), meta.delS, r.delS || {}, (x) => x.mod || x.end || 0);
+  const b = mergeList(S.bodyweight, r.bodyweight || [], meta.delB, r.delB || {}, (x) => x.mod || 0);
+  S.sessions = a.list; meta.delS = a.del;
+  S.bodyweight = b.list; meta.delB = b.del;
+  a.put.forEach((x) => ops.push(DB.put('sessions', x)));
+  a.remove.forEach((id) => ops.push(DB.del('sessions', id)));
+  b.put.forEach((x) => ops.push(DB.put('bodyweight', x)));
+  b.remove.forEach((id) => ops.push(DB.del('bodyweight', id)));
+  if (a.put.length || a.remove.length || b.put.length || b.remove.length) changed = true;
+  if (a.ahead || b.ahead) ahead = true;
+
+  // Make sure exercises from sessions logged on the other phone can be picked here too.
+  a.put.forEach((x) => x.exercises.forEach((e) => { if (e.exId && !libById(e.exId)) S.library.push({ id: e.exId, name: e.name || 'Exercise' }); }));
+  normalise();
+  if (changed) ops.push(DB.put('kv', S.program, 'program'), DB.put('kv', S.library, 'library'));
+  return { changed, ahead, done: Promise.all(ops) };
+}
+
+function syncStatusText() {
+  if (!syncCfg) return 'Off';
+  if (sync.busy) return 'Syncing…';
+  if (sync.error) return `Last attempt failed: ${sync.error}`;
+  if (!meta.lastSync) return 'Not synced yet';
+  const same = dateKey(meta.lastSync) === dateKey(Date.now());
+  return `Last synced ${same ? 'today' : fmtDate(meta.lastSync)} at ${fmtTime(meta.lastSync)}${meta.dirty ? ' · changes waiting' : ''}`;
+}
+function updateSyncUI() { const el = $('#syncStatus'); if (el) el.textContent = syncStatusText(); }
+
+async function syncNow(manual) {
+  if (!syncCfg || !ready || !user) return;
+  if (!DB.db) { if (manual) toast('Storage unavailable, cannot sync'); return; }
+  if (sync.busy) return;
+  clearTimeout(sync.timer);
+  sync.busy = true; sync.error = '';
+  updateSyncUI();
+  let changedAny = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const rows = await rpc('liftlog_pull', { p_space: syncCfg.space, p_user: user.id });
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      let ahead = true, version = 0;
+      if (row && row.data) {
+        version = row.version;
+        const m = mergeRemote(row.data);
+        ahead = m.ahead;
+        if (m.changed) changedAny = true;
+        await m.done;
+      }
+      const seq = meta.seq;
+      if (ahead) {
+        const v = await rpc('liftlog_push', { p_space: syncCfg.space, p_user: user.id, p_data: snapshot(), p_version: version });
+        if (v === -2) throw new Error('The sync server rejected the data');
+        if (!(v > 0)) { // the other phone saved in between: pull again and re-merge
+          if (attempt >= 3) throw new Error('Both phones are saving at once, try again shortly');
+          continue;
+        }
+      }
+      meta.dirty = meta.seq !== seq;
+      meta.lastSync = Date.now();
+      break;
+    }
+    if (manual) toast('Synced');
+  } catch (err) {
+    sync.error = (err && err.message) || 'Sync failed';
+    if (manual) toast(sync.error);
+  }
+  sync.busy = false;
+  saveMeta();
+  if (changedAny) {
+    const ae = document.activeElement;
+    const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
+    if (!typing && sheetEl.hidden && modalEl.hidden && !drag) render();
+  }
+  updateSyncUI();
+  if (meta.dirty && !sync.error) scheduleSync(4000);
+}
+
+const b64 = {
+  enc: (str) => btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: (str) => decodeURIComponent(escape(atob(str.replace(/-/g, '+').replace(/_/g, '/'))))
+};
+const inviteCode = () => 'LL1.' + b64.enc(JSON.stringify({ u: syncCfg.url, k: syncCfg.key, s: syncCfg.space }));
+function parseInvite(text) {
+  try {
+    const m = String(text || '').replace(/\s+/g, '').match(/LL1\.([A-Za-z0-9_-]+)/);
+    const o = JSON.parse(b64.dec(m[1]));
+    return o && o.u && o.k && o.s ? { url: o.u, key: o.k, space: o.s } : null;
+  } catch (e) { return null; }
+}
+async function enableSync(cfg) {
+  toast('Connecting…');
+  try {
+    await rpc('liftlog_pull', { p_space: cfg.space, p_user: user.id }, cfg);
+  } catch (err) {
+    toast(`Could not connect: ${err.message}`);
+    return false;
+  }
+  syncCfg = cfg;
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify(cfg)); } catch (e) { toast('Could not save sync settings on this phone'); }
+  closeSheet();
+  render();
+  await syncNow(true);
+  return true;
 }
 
 /* ============================================================
@@ -1514,18 +1731,80 @@ const actions = {
   },
   'bw-all'() { bwShowAll = !bwShowAll; render(); },
 
+  /* Sync */
+  'sync-setup'() {
+    openSheet(`<h3>Sync between phones</h3>
+      <p class="muted small">Joining? Paste the invite code sent from the other phone.</p>
+      <textarea class="field" id="syncInvite" rows="3" placeholder="Invite code (starts with LL1.)" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+      <button class="btn btn-accent" data-action="sync-join">Join with invite code</button>
+      <p class="muted small">First phone? Enter your Supabase project details (see supabase-setup.sql).</p>
+      <input class="field" id="syncUrl" type="url" inputmode="url" placeholder="Project URL, e.g. https://abcd.supabase.co" autocapitalize="off" autocomplete="off" spellcheck="false">
+      <input class="field" id="syncKey" placeholder="Publishable (anon) key" autocapitalize="off" autocomplete="off" spellcheck="false">
+      <button class="btn" data-action="sync-create">Start syncing</button>
+      <button class="btn btn-text" data-action="sheet-close">Cancel</button>`, {}, false);
+  },
+  async 'sync-join'() {
+    const cfg = parseInvite($('#syncInvite').value);
+    if (!cfg) { toast('That invite code is not valid'); return; }
+    await enableSync(cfg);
+  },
+  async 'sync-create'() {
+    const url = $('#syncUrl').value.trim().replace(/\/+$/, '');
+    const key = $('#syncKey').value.trim();
+    if (!/^https:\/\/[a-z0-9.-]+$/i.test(url)) { toast('Enter the project URL, starting with https://'); return; }
+    if (key.length < 20) { toast('Paste the publishable (anon) key'); return; }
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const space = Array.from(bytes, (x) => pad2(x.toString(16))).join('');
+    await enableSync({ url, key, space });
+  },
+  'sync-now'() { syncNow(true); },
+  'sync-invite'() {
+    openSheet(`<h3>Invite the other phone</h3>
+      <p class="muted small">Send this code to the other phone. There, open Settings, tap Set up sync, paste it and tap Join. Anyone with this code can read and change your synced data, so only share it with each other.</p>
+      <textarea class="field" id="inviteText" rows="5" readonly>${esc(inviteCode())}</textarea>
+      <button class="btn btn-accent" data-action="sync-share">Send code</button>
+      <button class="btn btn-ghost" data-action="sheet-close">Done</button>`, {});
+  },
+  async 'sync-share'() {
+    const code = inviteCode();
+    try {
+      if (navigator.share) { await navigator.share({ text: code }); return; }
+      await navigator.clipboard.writeText(code);
+      toast('Invite code copied');
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      const t = $('#inviteText');
+      if (t) { t.focus(); t.select(); }
+      toast('Select and copy the code');
+    }
+  },
+  async 'sync-off'() {
+    const ok = await confirmDialog({ title: 'Turn off sync?', message: 'This phone stops syncing both profiles. Everything already on this phone stays here.', ok: 'Turn off' });
+    if (!ok) return;
+    syncCfg = null;
+    clearTimeout(sync.timer);
+    try { localStorage.removeItem(SYNC_KEY); } catch (e) { /* ignore */ }
+    render();
+  },
+
   /* Settings */
   'export-json'() { exportJson(); },
   'export-csv'() { exportCsv(); },
   async reset() {
-    const ok = await confirmDialog({ title: 'Reset all data?', message: `This erases ${user.name}'s program changes, workouts, body-weight entries and settings. The other profile is not touched. It cannot be undone.`, ok: 'Continue' });
+    const ok = await confirmDialog({ title: 'Reset all data?', message: `This erases ${user.name}'s program changes, workouts, body-weight entries and settings${syncCfg ? ', on both synced phones' : ''}. The other profile is not touched. It cannot be undone.`, ok: 'Continue' });
     if (!ok) return;
     const sure = await confirmDialog({ title: 'Are you absolutely sure?', message: 'Export a backup first if you might want this data again.', ok: 'Erase everything' });
     if (!sure) return;
+    const now = Date.now();
+    S.sessions.forEach((x) => { meta.delS[x.id] = now; });
+    S.bodyweight.forEach((x) => { meta.delB[x.id] = now; });
+    meta.progMod = now;
     S.settings = Object.assign({}, DEFAULT_SETTINGS);
     S.sessions = []; S.bodyweight = []; S.active = null;
     seedProgram();
     await writeEverything();
+    markDirty();
     syncWake();
     toast('All data reset');
     go('today');
@@ -1664,8 +1943,11 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { if (!modalEl.hidden) closeModal(null); else if (!sheetEl.hidden) closeSheet(); }
 });
 document.addEventListener('visibilitychange', () => {
-  if (ready && document.visibilityState === 'visible') { tickUI(); syncWake(); if (!topView() && nav.tab === 'today' && !S.active) render(); }
+  if (ready && document.visibilityState === 'hidden' && meta.dirty) syncNow(false);
+  if (ready && document.visibilityState === 'visible') { tickUI(); syncWake(); syncNow(false); if (!topView() && nav.tab === 'today' && !S.active) render(); }
 });
+
+window.addEventListener('online', () => { if (ready) syncNow(false); });
 
 // Keep sheets and dialogs above the on-screen keyboard.
 if (window.visualViewport) {
@@ -1697,6 +1979,7 @@ async function startUser(u) {
   setInterval(tickUI, 250);
   syncWake();
   vib(10);
+  syncNow(false);
 }
 
 function boot() {
