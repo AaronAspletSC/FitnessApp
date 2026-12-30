@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Lift Log</title>
+<meta name="description" content="Offline workout tracker. All data stays on your phone.">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lift Log">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <main id="main" aria-live="off">
+    <div class="boot">Loading…</div>
+  </main>
+
+  <div id="rest" class="rest" hidden>
+    <div class="ring">
+      <svg viewBox="0 0 72 72" aria-hidden="true">
+        <circle class="ring-bg" cx="36" cy="36" r="31"></circle>
+        <circle class="ring-fg" id="ringFg" cx="36" cy="36" r="31"></circle>
+      </svg>
+      <span id="restTime">0:00</span>
+    </div>
+    <div class="rest-info">
+      <b>Rest</b>
+      <span id="restName"></span>
+    </div>
+    <button class="btn btn-sm" data-action="rest-add">+15 s</button>
+    <button class="btn btn-sm" data-action="rest-skip">Skip</button>
+  </div>
+
+  <nav id="tabs" aria-label="Main">
+    <button class="tab" data-action="tab" data-tab="today">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M3 9.5v5M21 9.5v5M6.5 12h11"/></svg>
+      <span>Today</span>
+    </button>
+    <button class="tab" data-action="tab" data-tab="program">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+      <span>Program</span>
+    </button>
+    <button class="tab" data-action="tab" data-tab="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+      <span>History</span>
+    </button>
+    <button class="tab" data-action="tab" data-tab="progress">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M14 7h7v7"/></svg>
+      <span>Progress</span>
+    </button>
+    <button class="tab" data-action="tab" data-tab="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+</div>
+
+<div id="sheet" hidden></div>
+<div id="modal" hidden></div>
+<div id="toast" hidden role="status"></div>
+
+<noscript><p style="color:#fff;padding:24px">Lift Log needs JavaScript turned on.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>
