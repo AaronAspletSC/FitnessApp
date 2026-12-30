@@ -265,7 +265,7 @@ function bestsOfSets(sets) {
 function lastPerformance(exId) {
   for (const s of S.sessions) {
     const e = s.exercises.find((x) => x.exId === exId && x.sets.length);
-    if (e) return { ts: s.start, sets: e.sets };
+    if (e) return { ts: s.start, sets: e.sets, notes: e.notes || '' };
   }
   return null;
 }
@@ -553,6 +553,8 @@ function viewToday() {
     <header class="ph"><h1>${today ? 'Ready to lift' : 'Recovery'}</h1><p>${esc(user.name)} · ${fmtDateLong(now)}</p></header>
     <div class="card"><div class="weekstrip">${strip}</div></div>
     ${hero}
+    <h2 class="sec">${esc(otherUser().name)}</h2>
+    ${partnerCardHtml()}
     <h2 class="sec">${today ? 'Start a different session' : 'Start a session anyway'}</h2>
     <div class="card list">
       ${others.map((d) => {
@@ -562,6 +564,102 @@ function viewToday() {
       <button class="li" data-action="start" data-id=""><span class="li-body"><b>Empty workout</b><span>Build it as you go</span></span>${I.chev}</button>
     </div>
   </div>`;
+}
+
+/* ---------- Partner activity (the other profile's latest workout) ---------- */
+const otherUser = () => USERS.find((u) => u.id !== user.id);
+let partner = null; // summary of the other profile, cached so it shows offline
+let partnerAt = 0;
+
+function partnerSummary(sessions, program) {
+  const list = (sessions || []).filter((x) => x && Array.isArray(x.exercises) && x.start).sort((a, b) => b.start - a.start);
+  const last = list[0];
+  return {
+    starts: list.slice(0, 40).map((x) => x.start),
+    planned: program && Array.isArray(program.schedule) ? program.schedule.filter(Boolean).length : 0,
+    last: last ? {
+      name: last.name, start: last.start, end: last.end, pbs: (last.pbs || []).length, notes: last.notes || '',
+      exercises: last.exercises.map((e) => ({ name: e.name, sets: (e.sets || []).map((st) => ({ w: st.w, r: st.r })) }))
+    } : null
+  };
+}
+
+function readLocalProfile(dbName) { // read-only look at the other profile stored on this phone
+  return new Promise((resolve) => {
+    let rq;
+    try { rq = indexedDB.open(dbName, 1); } catch (e) { resolve(null); return; }
+    rq.onupgradeneeded = () => {
+      const db = rq.result;
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('bodyweight')) db.createObjectStore('bodyweight', { keyPath: 'id' });
+    };
+    rq.onerror = () => resolve(null);
+    rq.onsuccess = () => {
+      const db = rq.result;
+      try {
+        const tx = db.transaction(['sessions', 'kv'], 'readonly');
+        const a = tx.objectStore('sessions').getAll();
+        const b = tx.objectStore('kv').get('program');
+        tx.oncomplete = () => { db.close(); resolve(partnerSummary(a.result, b.result)); };
+        tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
+      } catch (e) { db.close(); resolve(null); }
+    };
+  });
+}
+
+async function loadPartner(force) {
+  if (!ready || !user) return;
+  if (!force && Date.now() - partnerAt < 60000) return;
+  partnerAt = Date.now();
+  const other = otherUser();
+  const me = user;
+  const cacheKey = `liftlog-partner-${other.id}`;
+  const newest = (p) => (p && p.starts && p.starts.length ? p.starts[0] : 0);
+  const use = (p) => {
+    if (!p || user !== me || newest(p) < newest(partner)) return;
+    partner = p;
+    try { localStorage.setItem(cacheKey, JSON.stringify(p)); } catch (e) { /* ignore */ }
+    const el = $('#partnerCard');
+    if (el) el.outerHTML = partnerCardHtml();
+  };
+  if (!partner) { try { partner = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch (e) { partner = null; } }
+  use(await readLocalProfile(other.db));
+  if (syncCfg) {
+    try {
+      const rows = await rpc('liftlog_pull', { p_space: syncCfg.space, p_user: other.id });
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (row && row.data) {
+        const p = partnerSummary(row.data.sessions, row.data.program);
+        if (user === me) { partner = null; use(p); } // the server copy is the most complete
+      }
+    } catch (e) { /* offline: keep what we have */ }
+  }
+}
+
+function dayAgo(ts) {
+  const a = new Date(ts); a.setHours(0, 0, 0, 0);
+  const b = new Date(); b.setHours(0, 0, 0, 0);
+  const n = Math.round((b - a) / 86400000);
+  return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n < 7 ? `${n} days ago` : `on ${fmtDate(ts)}`;
+}
+
+function partnerCardHtml() {
+  const other = otherUser();
+  const p = partner;
+  let title, sub;
+  if (p && p.last) {
+    const ws = startOfWeek(Date.now()).getTime();
+    const week = p.starts.filter((t) => t >= ws).length;
+    title = `Trained ${dayAgo(p.last.start)} · ${p.last.name}`;
+    sub = `${fmtDur(p.last.end - p.last.start)} · ${sessionSets(p.last)} sets · ${fmtInt(sessionVolume(p.last))} kg · This week ${week}${p.planned ? ' / ' + p.planned : ''}`;
+  } else {
+    title = 'No workouts logged yet';
+    sub = syncCfg ? `${other.name}'s finished workouts will show here` : `Turn on sync in Settings to see ${other.name}'s workouts`;
+  }
+  return `<button class="card partner" id="partnerCard" data-action="partner-open">
+    <span class="avatar sm">${esc(other.name[0])}</span>
+    <span class="li-body"><b>${esc(title)}</b><span>${esc(sub)}</span></span>${I.chev}</button>`;
 }
 
 /* ---------- Active workout ---------- */
@@ -629,6 +727,7 @@ function exCard(ex, i) {
     </div>
     ${ex.cue ? `<div class="cue">${esc(ex.cue)}</div>` : ''}
     <div class="last">${esc(lastLine(last))}</div>
+    ${last && last.notes ? `<div class="last-note">${I.note}<span>${esc(last.notes)}</span></div>` : ''}
     ${sug ? `<div class="suggest">${I.arrowUp}<span>${esc(sug)}</span></div>` : ''}
     <div class="sets">
       <div class="set-head"><span>Set</span><span>kg</span><span>Reps</span><span></span></div>
@@ -1736,6 +1835,22 @@ const actions = {
   },
   'bw-all'() { bwShowAll = !bwShowAll; render(); },
 
+  'partner-open'() {
+    const other = otherUser();
+    const p = partner && partner.last;
+    openSheet(`<h3>${esc(other.name)}'s last workout</h3>
+      ${p ? `<p class="muted small">${esc(p.name)} · ${DAYS_S[new Date(p.start).getDay()]} ${fmtDate(p.start)} · ${fmtDur(p.end - p.start)} · ${fmtInt(sessionVolume(p))} kg${p.pbs ? ` · ${p.pbs} new personal ${p.pbs === 1 ? 'best' : 'bests'}` : ''}</p>
+      <div class="card list">${p.exercises.map((e) => `<div class="li"><span class="li-body"><b>${esc(e.name)}</b><span>${e.sets.map(setLabel).join(', ')}</span></span></div>`).join('')}</div>
+      ${p.notes ? `<p class="muted small">“${esc(p.notes)}”</p>` : ''}`
+      : `<p class="muted">Nothing to show yet.</p>`}
+      <button class="btn" data-action="partner-profile">Open ${esc(other.name)}'s profile</button>
+      <button class="btn btn-ghost" data-action="sheet-close">Close</button>`, {});
+  },
+  'partner-profile'() {
+    try { sessionStorage.setItem('liftlog-resume-user', otherUser().id); } catch (e) { /* ignore */ }
+    location.reload();
+  },
+
   /* Sync */
   'sync-setup'() {
     openSheet(`<h3>Sync between phones</h3>
@@ -1949,7 +2064,7 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('visibilitychange', () => {
   if (ready && document.visibilityState === 'hidden' && meta.dirty) syncNow(false);
-  if (ready && document.visibilityState === 'visible') { tickUI(); syncWake(); syncNow(false); if (!topView() && nav.tab === 'today' && !S.active) render(); }
+  if (ready && document.visibilityState === 'visible') { tickUI(); syncWake(); syncNow(false); loadPartner(false); if (!topView() && nav.tab === 'today' && !S.active) render(); }
 });
 
 window.addEventListener('online', () => { if (ready) syncNow(false); });
@@ -1985,6 +2100,7 @@ async function startUser(u) {
   syncWake();
   vib(10);
   syncNow(false);
+  loadPartner(true);
 }
 
 /* ---------- App updates ----------
