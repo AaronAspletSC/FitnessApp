@@ -2069,12 +2069,36 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('online', () => { if (ready) syncNow(false); });
 
-// Keep sheets and dialogs above the on-screen keyboard.
-if (window.visualViewport) {
-  const setVvh = () => document.documentElement.style.setProperty('--vvh', window.visualViewport.height + 'px');
-  window.visualViewport.addEventListener('resize', setVvh);
-  setVvh();
+/* Screen sizing.
+   1. Installed on an iPhone with a see-through status bar, iOS can report the
+      page as shorter than the screen (short by about the status bar height),
+      which leaves the tab bar floating above the bottom edge. When the app is
+      measurably short of the full screen by a small amount, size it to the
+      real screen height instead.
+   2. Keep sheets and dialogs above the on-screen keyboard. */
+function fitScreen() {
+  const root = document.documentElement;
+  const app = $('#app');
+  let appH = 0;
+  try {
+    if (navigator.standalone === true && window.innerHeight >= window.innerWidth) {
+      root.style.removeProperty('--app-h');
+      const full = Math.max(screen.width, screen.height);
+      const gap = full - app.getBoundingClientRect().height;
+      if (gap > 1 && gap <= 120) appH = full;
+    }
+  } catch (e) { appH = 0; }
+  if (appH) root.style.setProperty('--app-h', appH + 'px'); else root.style.removeProperty('--app-h');
+  const vv = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  root.style.setProperty('--vvh', (appH && appH - vv <= 120 ? appH : vv) + 'px');
 }
+if (window.visualViewport) window.visualViewport.addEventListener('resize', fitScreen);
+window.addEventListener('resize', fitScreen);
+window.addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
+window.addEventListener('pageshow', fitScreen);
+fitScreen();
+setTimeout(fitScreen, 300);
+setTimeout(fitScreen, 1200);
 
 /* ============================================================
    Boot

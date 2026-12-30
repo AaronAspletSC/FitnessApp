@@ -49,6 +49,7 @@ svg:not(.chart):not(.ring-svg) { width: 24px; height: 24px; fill: none; stroke: 
 #app {
   position: fixed;
   inset: 0;
+  height: var(--app-h, auto); /* set by fitScreen() when iOS reports the screen too short */
   display: flex;
   flex-direction: column;
   max-width: 560px;
