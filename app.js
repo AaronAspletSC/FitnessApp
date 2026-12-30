@@ -118,8 +118,8 @@ const DB = {
 /* Each user has their own database, so nothing is shared between profiles.
    Keely uses the original 'liftlog' database, which keeps her existing program and history. */
 const USERS = [
-  { id: 'keely', name: 'Keely', db: 'liftlog', starter: true },
-  { id: 'aaron', name: 'Aaron', db: 'liftlog-aaron', starter: false }
+  { id: 'keely', name: 'Keely', db: 'liftlog' },
+  { id: 'aaron', name: 'Aaron', db: 'liftlog-aaron' }
 ];
 let user = null;
 let ready = false;
@@ -179,16 +179,45 @@ const SEED = [
     ['Face pull', 2, '12–15', 60], ['Rear delt fly', 2, '12–15', 60], ['Dumbbell biceps curl', 2, '10–12', 60], ['Hammer curl', 2, '12', 60]] }
 ];
 
-function seedProgram() {
-  S.library = [];
+/* Aaron's program. Reps can differ per set, written as "8–10, 10–12". */
+const SEED_AARON = [
+  { name: 'Upper 1', wd: [1], ex: [
+    ['Low Incline DB Chest Press', 2, '8–10, 10–12', 120], ['Chest Supported T Bar Row', 2, '8–10, 10–12', 120],
+    ['Panatta Flat Converging Chest Press', 2, '10–12', 120], ['Seated Cable Row', 3, '10–12', 90],
+    ['Cable Cuff Lateral Raise', 3, '10–12', 60], ['Barbell Curls', 2, '8–10', 60], ['Single Arm Rope Extension', 2, '10–12', 60]] },
+  { name: 'Lower 1', wd: [2], ex: [
+    ['Lying Hamstring Curl', 3, '10–15', 90], ['Leg Extensions', 2, '12–15', 90],
+    ['Squat Pattern w/Max Knee Flexion', 2, '6–8, 10–12', 150], ['45 Degree Leg Press', 2, '10–12', 150],
+    ['Hip Adductor', 2, '10–12', 60], ['Pin Loaded Leg Press Calf Raise', 3, '8–12', 60]] },
+  { name: 'Upper 2', wd: [4], ex: [
+    ['Flat Dumbbell Bench Press', 3, '8–10, 10–12, 10–12', 120], ['Cable Seated Single Arm Row', 2, '10–15', 90],
+    ['Wide Grip Lat Pulldown', 2, '8–10', 120], ['Machine Chest Fly', 2, '10–12', 90],
+    ['Seated Lateral Raise', 3, '10–12', 60], ['Straight Bar Tricep Pushdown', 2, '10–12', 60], ['Lengthened Cable Bicep Curl', 2, '8–12', 60]] },
+  { name: 'Lower 2 (Metro, Prime/Cybex)', wd: [5], ex: [
+    ['Lying Hamstring Curl', 3, '10–15', 90], ['Seated Hamstring Curl', 2, '6–8, 10–12', 90],
+    ['Leg Extensions', 2, '10–12', 90], ['Cybex Squat Press', 2, '10–12', 150],
+    ['Glute Drive', 2, '10–12', 120], ['Standing Calf Raise', 3, '10–12', 60]] },
+  { name: 'Upper 3', wd: [6], ex: [
+    ['Low Incline Smith Machine Press', 2, '10–12', 120], ['Machine Seated Shoulder Press', 2, '8–10, 10–12', 120],
+    ['Unilateral Seated Dy Row', 2, '10–12', 90], ['Hammer Overhand Plate Loaded Row', 2, '8–10', 120],
+    ['Face Pull', 2, '12–15', 60], ['Dumbbell Curls', 2, '8–10', 60]] }
+];
+const SEEDS = { keely: { prefix: '', days: SEED }, aaron: { prefix: 'a', days: SEED_AARON } };
+
+/* Builds a profile's starting program. Ids are fixed (not random) so both
+   phones create exactly the same thing. keepLibrary adds to the existing
+   exercise list instead of replacing it. */
+function seedProgram(keepLibrary) {
+  if (!keepLibrary) S.library = [];
   S.program = { days: [], schedule: [null, null, null, null, null, null, null] };
-  if (!user || !user.starter) return; // other profiles start with a blank program
-  SEED.forEach((d, di) => {
-    const day = { id: `d${di + 1}`, name: d.name, exercises: [] };
+  const seed = user && SEEDS[user.id];
+  if (!seed) return;
+  seed.days.forEach((d, di) => {
+    const day = { id: `${seed.prefix}d${di + 1}`, name: d.name, exercises: [] };
     d.ex.forEach((e, ei) => {
-      const lib = { id: `x${di + 1}${pad2(ei + 1)}`, name: e[0] };
-      S.library.push(lib);
-      day.exercises.push({ id: uid() + ei, exId: lib.id, sets: e[1], reps: e[2], rest: e[3], cue: '' });
+      let lib = S.library.find((l) => l.name.toLowerCase() === e[0].toLowerCase());
+      if (!lib) { lib = { id: `${seed.prefix}x${di + 1}${pad2(ei + 1)}`, name: e[0] }; S.library.push(lib); }
+      day.exercises.push({ id: `${seed.prefix}p${di + 1}${pad2(ei + 1)}`, exId: lib.id, sets: e[1], reps: e[2], rest: e[3], cue: '' });
     });
     d.wd.forEach((w) => { S.program.schedule[w] = day.id; });
     S.program.days.push(day);
@@ -227,6 +256,13 @@ async function loadAll() {
     DB.put('kv', S.program, 'program').catch(saveFail);
     DB.put('kv', S.library, 'library').catch(saveFail);
     persist.settings();
+  }
+  // One-off: Aaron's profile was created blank before his program was added.
+  // Only fills an empty program, so it never overwrites anything he has built.
+  if (user.id === 'aaron' && !meta.planV1) {
+    meta.planV1 = true;
+    if (!S.program.days.length) { seedProgram(true); persist.program(); persist.library(); }
+    else saveMeta();
   }
 }
 
@@ -321,11 +357,18 @@ function lastLine(last) {
   return `Last time: ${txt} · ${fmtDate(last.ts)}`;
 }
 
+// Rep targets can be one range for every set ("10–12") or one per set ("8–10, 10–12").
+function repTarget(text, i) {
+  const parts = String(text || '').split(',').map((p) => p.trim()).filter(Boolean);
+  return parts.length ? parts[Math.min(i, parts.length - 1)] : '';
+}
+
 function suggestion(ex, last) {
   if (!last) return '';
-  const top = parseTopReps(ex.reps);
-  if (!top || last.sets.length < ex.targetSets) return '';
-  if (!last.sets.every((s) => s.r >= top)) return '';
+  if (last.sets.length < ex.targetSets) return '';
+  const tops = last.sets.map((s, i) => parseTopReps(repTarget(ex.reps, i)));
+  if (tops.some((t) => !t)) return '';
+  if (!last.sets.every((s, i) => s.r >= tops[i])) return '';
   const w = Math.max(...last.sets.map((s) => s.w));
   return w > 0
     ? `Top of the range on every set last time. Add weight: try ${fmtKg(w + 2.5)} kg.`
@@ -734,7 +777,7 @@ function exCard(ex, i) {
       ${ex.sets.map((st, s) => `<div class="set-row${st.done ? ' done' : ''}" data-i="${i}" data-s="${s}">
         <span class="set-n">${s + 1}</span>
         <input class="num" type="text" inputmode="decimal" autocomplete="off" data-input="set" data-f="w" value="${esc(st.w)}" placeholder="0" aria-label="Weight in kilograms, set ${s + 1}">
-        <input class="num" type="text" inputmode="numeric" autocomplete="off" data-input="set" data-f="r" value="${esc(st.r)}" placeholder="${esc(ex.reps)}" aria-label="Reps, set ${s + 1}">
+        <input class="num" type="text" inputmode="numeric" autocomplete="off" data-input="set" data-f="r" value="${esc(st.r)}" placeholder="${esc(repTarget(ex.reps, s))}" aria-label="Reps, set ${s + 1}">
         <button class="tick" data-action="tick" aria-label="Complete set ${s + 1}" aria-pressed="${st.done}">${I.check}</button>
       </div>`).join('')}
     </div>
@@ -943,8 +986,8 @@ function openPeSheet(day, idx) {
     <div class="form">
       <div><span class="lbl">Sets</span>
         <div class="stepper"><button class="btn" data-action="pe-sets" data-d="-1" aria-label="Fewer sets">−</button><b id="peSets">${e.sets}</b><button class="btn" data-action="pe-sets" data-d="1" aria-label="More sets">+</button></div></div>
-      <div><label class="lbl" for="peReps">Reps (text, e.g. 6–8, 10/leg, 30 s)</label>
-        <input class="field" id="peReps" data-input="pe" data-f="reps" value="${esc(e.reps)}" autocomplete="off" maxlength="20"></div>
+      <div><label class="lbl" for="peReps">Reps (e.g. 6–8, 10/leg, 30 s; use commas for per-set targets: 8–10, 10–12)</label>
+        <input class="field" id="peReps" data-input="pe" data-f="reps" value="${esc(e.reps)}" autocomplete="off" maxlength="40"></div>
       <div><label class="lbl" for="peRest">Rest time (seconds)</label>
         <input class="field" id="peRest" type="text" inputmode="numeric" data-input="pe" data-f="rest" value="${e.rest}" autocomplete="off" maxlength="4"></div>
       <div><label class="lbl" for="peCue">Form cue (optional)</label>
