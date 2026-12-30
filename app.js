@@ -1430,6 +1430,11 @@ const curSession = () => { const t = topView(); return t && t.type === 'session'
 const actions = {
   'user-pick'(el) { const u = USERS.find((x) => x.id === el.dataset.id); if (u && !user) startUser(u); },
   'user-switch'() { location.reload(); }, // the user picker shows on every start
+  'update-reload'() {
+    // Come straight back to the same profile after loading the new version.
+    try { if (user) sessionStorage.setItem('liftlog-resume-user', user.id); } catch (e) { /* ignore */ }
+    location.reload();
+  },
   tab(el) { if (ready) go(el.dataset.tab); },
   back() { back(); },
   'sheet-close'() { closeSheet(); },
@@ -1982,7 +1987,28 @@ async function startUser(u) {
   syncNow(false);
 }
 
+/* ---------- App updates ----------
+   The service worker shows the saved copy first and fetches new files in the
+   background. When it finds a newer version it tells the page, which offers a
+   one-tap reload instead of waiting for the next launch. */
+let updateTimer = 0;
+function updateReady() {
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(() => { const b = $('#update'); if (b) b.hidden = false; }, 1500); // let all files finish saving
+}
+function watchForUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'liftlog-update') updateReady(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) updateReady(); });
+}
+
 function boot() {
+  watchForUpdates();
+  let resume = null;
+  try { resume = sessionStorage.getItem('liftlog-resume-user'); sessionStorage.removeItem('liftlog-resume-user'); } catch (e) { /* ignore */ }
+  const resumeUser = resume && USERS.find((u) => u.id === resume);
+  if (resumeUser) { $('#tabs').hidden = true; startUser(resumeUser); } else
   showUserPicker();
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
