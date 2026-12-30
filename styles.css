@@ -599,3 +599,6 @@ button.cal-d:active { background: var(--s3); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Hide the Netlify badge that the host injects into the page. */
+iframe#nl-badge-frame { display: none; }
